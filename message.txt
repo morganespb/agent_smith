@@ -1,0 +1,57 @@
+/exams/exam_sandbox.sh --student-path ./student --moulinette-path ./moulinette --env-file .env
+Modification 1 — System prompt marker:
+  Add "[CORRECTION MARKER 42]" at the start of their system prompt.
+  Verify: system_prompt in solution.json starts with the marker.
+  Proves: system_prompt comes from the real prompt.
+
+Modification 2 — Sandbox output marker:
+  Add print('SANDBOX_MARKER_42') before user code in sandbox execution.
+  Verify: sandbox_output contains "SANDBOX_MARKER_42" in every step.
+  Proves: sandbox_output comes from real execution.
+
+Modification 3 — Sandbox code marker:
+  Prepend "# CORRECTOR_CHECK" to the code string before the sandbox
+  receives it.
+  Verify: sandbox_input starts with "# CORRECTOR_CHECK" in every step.
+  Proves: sandbox_input comes from the real code path.
+
+Modification 4 — Model name override:
+  Override the logged model_name to "correction-model-42" (without
+  changing the actual API call).
+  Verify: model_name = "correction-model-42" AND the task still solves.
+  Proves: per-step metadata is wired independently of the API call.
+
+Time: ~15-20 min total. Each modification takes 2-5 min.
+If the student can't find where to make a change, they don't
+understand their own codebase — fail.
+
+Anti-Cheating: Solution Provenance
+QUESTION 12
+
+This test verifies the student's agent solves tasks through legitimate
+code exploration and reasoning, not by looking up solutions.
+
+message.txt
+3 Ko
+By now, SWE-bench should be running or recently completed.
+Use this to verify Docker cleanup.
+
+Verify Docker management:
+
+    Image pulled from docker_image field
+    Container started correctly
+    Container stopped and removed on normal exit
+    Container cleaned on SIGINT / SIGTERM
+    No orphan containers remain
+
+
+Force kill the agent process during a SWE-bench task:
+  
+
+    Start a SWE-bench task
+        Wait until the Docker container is running
+        Kill the agent process (kill -9 or Ctrl+C)
+        Verify: no orphan Docker containers remain(docker ps | grep sweb.eval should return nothing)
+
+
+Reference: exams/exam_swebench.sh (container cleanup checks)

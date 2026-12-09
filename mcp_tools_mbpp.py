@@ -17,9 +17,12 @@ def run_tests(code: str, test_list: list[str]) -> str:
     if SANDBOX_CONFIG.exists():
         config = SandboxConfig.from_json_file(SANDBOX_CONFIG)
     # the tested code comes from the model: it runs in the sandbox, like all its code
-    with Sandbox(config) as sandbox:
-        result = sandbox.execute(code + "\n" + "\n".join(test_list))
-    success = not (result.failed or result.timed_out or result.crashed or result.exited)
+    try:
+        with Sandbox(config) as sandbox:
+            result = sandbox.execute(code + "\n" + "\n".join(test_list))
+    except (SystemExit, KeyboardInterrupt) as stop:  # raised by the tested code
+        return json.dumps({"success": False, "output": f"the code raised {type(stop).__name__}"})
+    success = not (result.failed or result.timed_out or result.crashed)
     return json.dumps({"success": success, "output": result.output})
 
 

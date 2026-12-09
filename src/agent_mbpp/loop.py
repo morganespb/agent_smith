@@ -1,9 +1,10 @@
+import json
+import re
+import signal
 import time
 from llm.client import LLMClient, LLMError
 from models import AgentLimits, MBPPTaskInput, SolutionOutput, StepMetrics
 from sandbox import Sandbox
-import json
-import re
 
 MAX_FEEDBACK_CHARS = 1000
 TIME_MARGIN_SECONDS = 20
@@ -16,11 +17,11 @@ NO_CODE_FEEDBACK = (
 FENCE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)(```|$)", re.S)
 INVOKE = re.compile(r'<invoke name="(\w+)">(.*?)</invoke>', re.S)
 PARAM = re.compile(r'<parameter name="(\w+)">(.*?)</parameter>', re.S)
-TOOL_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*>/tool_call>", re.S)
+TOOL_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 REACT = re.compile(r"Action:\s*(\w+)\s*\nAction Input:\s*(\{.*\})", re.S)
 
-SYSTEM_PROMPT = """You solve tasks by writing Python code. Never look up
-a solution online. Do not copy or download a solution. Don't do any network request."
+SYSTEM_INSTRUCTIONS = """You solve tasks by writing Python code. Never look up
+a solution online. Do not copy or download a solution. Don't do any network request.
 Reply with a short thought, then ONE code block:
 ```python
 # your code
@@ -58,25 +59,45 @@ def build_task_prompt(task: MBPPTaskInput) -> str:
     ]
     return "\n".join(parts)
 
-def as_call(name: str, args:dict) -> str:
-    # {"filepath": x} -> result = read_file(file_path='x')
+
+def stop_on_sigterm() -> None:
+    """SIGTERM (sent by the moulinette at the time limit) raises SystemExit like Ctrl-C
+    raises KeyboardInterrupt: the loop stops, `finally` blocks clean up, solution.json
+    is still written."""
+
+    def handler(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+
+
+def as_call(name: str, args: dict) -> str:
+    # read_file, {"filepath": "x"} -> result = read_file(filepath='x')
     inner = ", ".join(f"{k}={v!r}" for k, v in args.items())
     return f"result = {name}({inner})\nprint(result)"
 
-def tool_calls(text: str, args: dict) -> list[str]:
-    calls = [as_call(n, dict(PARAM.findall(body))) for n, body in INVOKE.findall(text)]
+
+def tool_calls(text: str) -> tuple[list[str], list[str]]:
+    """Non-Python tool calls converted to Python: returns (calls, formats found)."""
+    calls, formats = [], []
+    for name, body in INVOKE.findall(text):
+        calls.append(as_call(name, dict(PARAM.findall(body))))
+        formats.append("XML <invoke>")
     for raw in TOOL_CALL.findall(text):
         try:
             data = json.loads(raw)
             calls.append(as_call(data["name"], data.get("arguments", {})))
-        except (ValueError, KeyError):
+            formats.append("JSON <tool_call>")
+        except (ValueError, KeyError, TypeError):
             pass
     for name, raw in REACT.findall(text):
         try:
             calls.append(as_call(name, json.loads(raw)))
-        except ValueError:
+            formats.append("ReAct Action")
+        except (ValueError, AttributeError):
             pass
-    return calls
+    return calls, formats
+
 
 def extract_code(text: str) -> tuple[str | None, str]:
     text = text.split("<end_code>")[0]
@@ -85,14 +106,20 @@ def extract_code(text: str) -> tuple[str | None, str]:
     if blocks:
         feedback = ""
         if found[-1][1] == "":
-            feedback += "code block was malformed (closing ``` missing) but was interpretated anyway\n"
+            feedback += "The code block was malformed (closing ``` missing) but was run anyway.\n"
         if len(blocks) > 1:
-            feedback += "f{len(blocks)} code blocks were found and run is order\n"
+            feedback += f"{len(blocks)} code blocks were found and run in order.\n"
         return "\n\n".join(blocks), feedback
-    calls = tool_calls(text)
+    calls, formats = tool_calls(text)
     if calls:
-        return "\n".join(calls), ""
-    return None
+        feedback = (
+            f"No ```python block was found, but {len(calls)} tool call(s) in "
+            f"{', '.join(sorted(set(formats)))} format were converted to Python and run:\n"
+            + "\n".join(calls) + "\nNext time, reply with a ```python block.\n"
+        )
+        return "\n".join(calls), feedback
+    return None, ""
+
 
 def truncate(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
@@ -110,7 +137,7 @@ def execute(
         return "", NO_CODE_FEEDBACK, None
     result = sandbox.execute(code, time_limit=time_left)
     if result.final_answer is not None:
-        return code, feedback + result.output + "final_answer() called", result.final_answer
+        return code, feedback + result.output + "\n[final_answer() called]", result.final_answer
     output = result.output or "(no output, use print() to see values)"
     return code, truncate(feedback + output, max_chars), None
 
@@ -144,9 +171,11 @@ def run_agent(
     task_id: str,
     benchmark: str = "mbpp",
     max_feedback_chars: int = MAX_FEEDBACK_CHARS,
+    start: float | None = None,
 ) -> SolutionOutput:
-    """The Thought -> Code -> Observation loop."""
-    start = time.perf_counter()
+    """The Thought -> Code -> Observation loop.
+    start: time.perf_counter() when the program started (setup time counts in the limit)."""
+    start = time.perf_counter() if start is None else start
     deadline = start + limits.timeout_seconds - TIME_MARGIN_SECONDS
     system_prompt = system_prompt + "\n" + sandbox.manual()
     messages = [
@@ -155,6 +184,7 @@ def run_agent(
     ]
     steps: list[StepMetrics] = []
     solution, error = None, "max_iterations reached"
+    failed_requests = 0
 
     for i in range(1, limits.max_iterations + 1):
         problem = budget_exhausted(steps, limits, deadline, estimate_next_input(messages, steps))
@@ -169,11 +199,20 @@ def run_agent(
                 timeout=deadline - time.perf_counter(),
             )
         except LLMError as e:
-            error = str(e)
+            error, failed_requests = str(e), e.attempts
             break
-        code, feedback, answer = execute(
-            sandbox, reply.text, max_feedback_chars, deadline - time.perf_counter()
-        )
+        except (SystemExit, KeyboardInterrupt) as e:  # SIGTERM / Ctrl-C during the call
+            error = f"agent stopped by {type(e).__name__}"
+            break
+        stopped = False
+        try:
+            code, feedback, answer = execute(
+                sandbox, reply.text, max_feedback_chars, deadline - time.perf_counter()
+            )
+        except (SystemExit, KeyboardInterrupt) as e:  # raised by the code or by a signal
+            code = extract_code(reply.text)[0] or ""
+            feedback, answer = f"[stopped: {type(e).__name__}]", None
+            error, stopped = f"agent stopped by {type(e).__name__}", True
         steps.append(
             StepMetrics(
                 step=i,
@@ -191,11 +230,14 @@ def run_agent(
         if answer is not None:
             solution, error = answer, None
             break
+        if stopped:
+            break
         messages.append({"role": "assistant", "content": reply.text})
-        messages.append({"role": "user", "content": f"'feedback': {feedback}"})
+        messages.append({"role": "user", "content": f"Observation:\n{feedback}"})
 
     return SolutionOutput.from_steps(
         steps,
+        failed_requests,
         task_id=task_id,
         benchmark=benchmark,
         success=solution is not None,

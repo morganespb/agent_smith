@@ -52,6 +52,8 @@ def python_type(schema: dict[str, Any]) -> str:
 def functions_from_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     functions = []
     for tool in tools:
+        if tool["name"] == "final_answer":  # reserved: always the sandbox's own
+            continue
         schema = tool.get("input_schema") or {}
         properties = schema.get("properties", {})
         required = set(schema.get("required", []))
@@ -90,8 +92,8 @@ def build_manual(config: SandboxConfig, functions: list[dict[str, Any]]) -> str:
         "",
         "Functions you can call like normal Python functions:",
         "- final_answer(answer: str) -> None",
-        "    Ends the task with `answer`. MBPP: the full solution code as a string. "
-        "SWE-bench: final_answer(get_patch()).",
+        "    Ends the task with `answer` once the code block is finished. MBPP: the full "
+        "solution code as a string. SWE-bench: final_answer(get_patch()).",
     ]
     for spec in functions:
         lines.append(f"- {spec['signature']}")

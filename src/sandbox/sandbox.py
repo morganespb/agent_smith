@@ -24,7 +24,6 @@ class ExecutionResult:
     timed_out: bool = False
     crashed: bool = False
     failed: bool = False  # the code raised an exception
-    exited: bool = False  # the code raised SystemExit
 
 
 class SandboxError(RuntimeError):
@@ -184,6 +183,7 @@ class Sandbox:
             elif kind == "keyboard_interrupt":
                 self.close()
                 raise KeyboardInterrupt
+
     def _handle_call(self, message: dict[str, Any], time_left: float) -> dict[str, Any]:
         if self.mcp is None:
             return {"type": "reply", "ok": False, "error": "no MCP server connected"}

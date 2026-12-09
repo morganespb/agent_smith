@@ -32,18 +32,19 @@ standard library.
 ### Installation
 
 ```bash
-make install        # uv sync
+uv sync
 ```
 
 Create a `.env` file at the root of the repository (it is gitignored). Several keys per provider
-can be given, separated by commas; the agent rotates to the next key when one is rate limited:
+can be given; the agent rotates to the next key when one is rate limited. All these forms work:
 
 ```bash
-GEMINI_API_KEYS=key1,key2
-OPENROUTER_API_KEYS=key1
+GEMINI_API_KEYS=key1,key2        # comma-separated list
+OPENROUTER_API_KEY=key1          # standard single key
+OPENROUTER_API_KEY_1=key1        # numbered keys, used in order
+OPENROUTER_API_KEY_2=key2
+LLM_API_KEY=key                  # used when nothing above is set (e.g. an unknown provider URL)
 ```
-
-The singular form (`OPENROUTER_API_KEY=...`) is also accepted.
 
 ### Running the agents
 
@@ -59,32 +60,30 @@ uv run python -m agent_swebench --task-file task.json --output solution.json \
 
 `--model-name` and `--provider-url` are optional: without a URL, the provider is found in
 `models.json` from the model name; without a model, `default_model` from `models.json` is used.
+`--provider-url` may be the base URL (`.../v1`) or the full endpoint (`.../v1/chat/completions`).
+A provider that is not in `models.json` also works: its key is read from `LLM_API_KEY`.
 
-### Makefile
-
-| Command | What it does |
-|---|---|
-| `make test` | runs the unit tests (sandbox security, MCP, agent loop with a scripted LLM) |
-| `make lint` | checks the code with ruff |
-| `make eval` | runs the moulinette on one task: dump → run the agent → validate |
-| `make show` | pretty-prints the last `solution.json` step by step |
-
-`make eval` accepts variables: `BENCH=mbpp|swebench`, `SEED=<n>` (reproducible task choice) and
-`MODEL=<name>`. Example:
+### Tests and checks
 
 ```bash
-make eval BENCH=swebench SEED=3 MODEL=inclusionai/ling-3.2-flash:free
-make show BENCH=swebench
+uv run python -m pytest tests -q     # unit tests: sandbox security, MCP, loop, LLM config
+uv run ruff check src tests *.py     # lint
+uv run python src/show.py solution.json   # pretty-print a solution.json step by step
 ```
 
-Task and solution files are written to `cache/`. The moulinette needs Python 3.12, which
-`make eval` selects by itself; the agent stays on Python 3.10.
+The `Makefile` runs the official exam scripts (`exams/`) from a folder that holds `student/`,
+`moulinette/`, `exams/` and `.env`: `make exam-sandbox`, `make exam-mbpp`, `make exam-swebench`,
+`make exam-anticheat`.
 
 ### Interactive sandbox
 
 ```bash
 uv run sandbox sandbox_template.json --mcp-stdio "python mcp_tools_mbpp.py"
 ```
+
+Type code at the prompt; `exit` or Ctrl-D quits. A piped script
+(`cat test.py | uv run sandbox ...`) is parsed once and run statement by statement, so a
+statement that times out does not stop the next ones.
 
 ## System architecture
 
@@ -141,6 +140,9 @@ server and the limits change.
 3. **Observation**: the code runs in the sandbox; what it printed (or its error) is sent back as
    the next user message. Long outputs are truncated (head and tail kept) to save tokens.
 4. **Stop**: when the code calls `final_answer(answer)`, or when a limit is reached.
+   `final_answer` records the answer and the task ends when that code block is finished.
+   Replies without a ```` ```python ```` block but with an XML `<invoke>`, JSON `<tool_call>` or
+   ReAct `Action:` tool call are converted to Python, and the feedback says so.
 
 Limits are checked **before** each call, not after:
 
@@ -175,7 +177,7 @@ library:
 | Builtins | `input`, `breakpoint`, `exit`, `quit`, `help`… are removed |
 | Time | the parent waits with a timeout; on timeout the worker is killed and restarted, and the partial output is returned |
 | Memory | `RLIMIT_AS` plus a watchdog thread on the resident memory; exceeding the limit returns a `MemoryError` feedback |
-| Exits | `SystemExit` and `KeyboardInterrupt` raised by the code become feedback instead of stopping the agent |
+| Exits | `SystemExit` and `KeyboardInterrupt` raised by the code propagate to the agent loop, which stops cleanly and still writes `solution.json` |
 
 Variables persist between steps (the worker keeps its namespace), so the model can build its
 solution step by step. If the worker is restarted, the feedback says that variables are lost.
@@ -197,14 +199,16 @@ plugged in without changing the agent.
 - `run_tests(code, test_list)`: runs the candidate code and the tests **inside a new sandbox**
   (same restrictions as the agent) and returns JSON `{"success": ..., "output": ...}`.
 
-**SWE-bench** (`mcp_tools_swebench.py <container_id>`): every tool runs `docker exec` in the task's
-container, in the repository at `/testbed`:
+**SWE-bench** (`mcp_tools_swebench.py <container>`): every tool runs `docker exec` in the task's
+container, in the repository at `/testbed`. Without a container, the tools run on the local
+machine in the directory given by the `TESTBED_PATH` environment variable (how the moulinette
+tests them alone); `/testbed/...` paths then point to that directory.
 
 | Tool | Purpose |
 |---|---|
 | `run_command(command, workdir)` | run a shell command, returns stdout, stderr and exit code |
 | `read_file(filepath, start_line, end_line)` | read a file (or a range of lines), with line numbers |
-| `edit_file(filepath, old_str, new_str)` | replace one exact, unique occurrence of a string; Python files are checked for syntax errors after the edit |
+| `edit_file(filepath, old_str, new_str)` | replace one exact, unique occurrence of a string; Python files are checked for syntax errors, and for pyflakes warnings on the edited lines |
 | `list_files(directory, pattern)` | list files matching a glob |
 | `search_code(pattern, file_pattern)` | regex search in the repository |
 | `search_function_or_class_definition_in_code(name)` | find where a function or class is defined |
@@ -212,9 +216,17 @@ container, in the repository at `/testbed`:
 | `run_tests()` | run the task's evaluation script (`/eval.sh`) |
 | `get_patch()` | return the `git diff` of all changes, to submit with `final_answer` |
 
-The SWE-bench agent (`src/agent_swebench/`) starts the task's Docker image
-(`docker run -d <image> sleep infinity`), copies the evaluation script into it, connects the MCP
-server to that container, runs the loop, and always removes the container at the end. Its system
+The SWE-bench agent (`src/agent_swebench/`) pulls the task's Docker image, starts it, copies the
+evaluation script into it, connects the MCP server to that container and runs the loop. The
+container is always removed:
+
+- normal end, crash, Ctrl-C or SIGTERM (sent by the moulinette at the time limit): a `finally`
+  block runs `docker rm -f` (SIGTERM is turned into `SystemExit` so that `finally` runs);
+- `kill -9`, which no code can catch: the container runs `docker run -i --rm <image> cat`. Its
+  `cat` reads the stdin held by the agent, so when the agent dies, `cat` ends, the container stops
+  and `--rm` removes it.
+
+The time limit counts from the start of the program, image pull included. The system
 prompt teaches a methodology: search → read → reproduce → edit → run the tests → submit
 `final_answer(get_patch())`.
 

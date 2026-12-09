@@ -75,11 +75,14 @@ class SolutionOutput(BaseModel):
     )
 
     @classmethod
-    def from_steps(cls, steps: list[StepMetrics], **fields) -> "SolutionOutput":
+    def from_steps(
+        cls, steps: list[StepMetrics], failed_requests: int = 0, **fields
+    ) -> "SolutionOutput":
+        """failed_requests: requests of a last LLM call that failed (it has no step)."""
         return cls(
             steps=steps,
-            iterations=fields.pop("iterations", len(steps)),
-            total_requests=sum(1 + s.retries for s in steps),
+            iterations=len(steps),
+            total_requests=sum(1 + s.retries for s in steps) + failed_requests,
             total_input_tokens=sum(s.input_tokens for s in steps),
             total_output_tokens=sum(s.output_tokens for s in steps),
             **fields,

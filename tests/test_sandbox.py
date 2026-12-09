@@ -86,10 +86,13 @@ def test_final_answer(sandbox):
     assert result.final_answer == "def f(): return 1" and "bye" in result.output
     result = sandbox.execute("try:\n    final_answer('x')\nexcept Exception:\n    pass")
     assert result.final_answer == "x"
+    # final_answer() doesn't stop the block: the code after it still runs
+    result = sandbox.execute("final_answer('y')\nprint('after')")
+    assert result.final_answer == "y" and "after" in result.output
     assert "TypeError" in sandbox.execute("final_answer(3)").output
 
 
-def test_system_exit_and_keyboard_interrupt_become_propagate(sandbox):
+def test_system_exit_and_keyboard_interrupt_propagate(sandbox):
     with pytest.raises(SystemExit):
         sandbox.execute("raise SystemExit(2)")
     with pytest.raises(KeyboardInterrupt):
@@ -135,7 +138,7 @@ def test_real_mbpp_mcp_server(tmp_path):
 
 
 def test_agent_loop_with_scripted_llm(tmp_path):
-    from agent_mbpp.loop import SYSTEM_PROMPT, run_agent
+    from agent_mbpp.loop import SYSTEM_INSTRUCTIONS, run_agent
     from llm.client import LLMResponse
     from models import MBPP_LIMITS, ModelConfig
 
@@ -163,7 +166,7 @@ def test_agent_loop_with_scripted_llm(tmp_path):
     config = SandboxConfig(allowed_directories=[str(tmp_path)])
     with McpConnection.stdio(f"python {ROOT / 'mcp_tools_mbpp.py'}") as mcp:
         with Sandbox(config, mcp) as box:
-            out = run_agent(FakeLLM(), box, SYSTEM_PROMPT, "task", MBPP_LIMITS, task_id="1")
+            out = run_agent(FakeLLM(), box, SYSTEM_INSTRUCTIONS, "task", MBPP_LIMITS, task_id="1")
     assert out.success and out.solution == "def f():\n    return 1\n"
     assert '"success": true' in out.steps[0].sandbox_output
     assert "run_tests(" in out.system_prompt

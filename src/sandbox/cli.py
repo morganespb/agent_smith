@@ -1,4 +1,5 @@
 import argparse
+import ast
 import codeop
 import sys
 from contextlib import ExitStack
@@ -6,6 +7,8 @@ from pydantic import ValidationError
 from models import SandboxConfig
 from sandbox.mcp_client import McpConnection, McpError
 from sandbox.sandbox import Sandbox, SandboxError
+
+EXIT_COMMANDS = {"exit", "exit()", "quit", "quit()"}
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -37,6 +40,38 @@ def read_block() -> str | None:
             return source
 
 
+def split_statements(source: str) -> list[str]:
+    """Piped input: one entry per top-level statement, like typing them one by one.
+    A statement that times out or crashes the worker doesn't stop the next ones."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return [source]  # run as is: the sandbox reports the syntax error
+    lines = source.splitlines()
+    entries = []
+    for node in tree.body:
+        first = min([node.lineno] + [d.lineno for d in getattr(node, "decorator_list", [])])
+        entries.append("\n".join(lines[first - 1 : node.end_lineno]))
+    return entries
+
+
+def run_entry(sandbox: Sandbox, source: str) -> bool:
+    """Runs one entry and prints its result. Returns False when the sandbox must quit."""
+    if source.strip() in EXIT_COMMANDS:
+        return False
+    try:
+        result = sandbox.execute(source)
+    except KeyboardInterrupt:  # Ctrl-C pressed, or raised by the code
+        print("\nKeyboardInterrupt")
+        return True
+    except SystemExit:  # raised by the code: quit, like the Python REPL
+        return False
+    print(result.output, end="" if result.output.endswith("\n") else "\n")
+    if result.final_answer is not None:
+        print(f"[final_answer] {result.final_answer}")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
@@ -57,7 +92,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"sandbox: {error}", file=sys.stderr)
             return 1
         print(sandbox.manual())
-        print("\nCtrl-D to quit.")
+        if not sys.stdin.isatty():  # piped script: cat test.py | uv run sandbox
+            for entry in split_statements(sys.stdin.read()):
+                if not run_entry(sandbox, entry):
+                    break
+            return 0
+        print("\nType exit or press Ctrl-D to quit.")
         while True:
             try:
                 source = read_block()
@@ -66,19 +106,8 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if source is None:
                 return 0
-            if not source.strip():
-                continue
-            try:
-                result = sandbox.execute(source)
-            except KeyboardInterrupt:  # Ctrl-C pressed while the code runs
-                print("\nKeyboardInterrupt")
-                continue
-            print(result.output, end="" if result.output.endswith("\n") else "\n")
-            if result.exited:  # exit() in the interactive sandbox quits it
+            if source.strip() and not run_entry(sandbox, source):
                 return 0
-            if result.final_answer is not None:
-                print(f"[final_answer] {result.final_answer}")
-    return 0
 
 
 if __name__ == "__main__":

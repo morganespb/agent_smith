@@ -1,0 +1,19 @@
+# secrets: API keys must never be committed
+.env
+.env.*
+
+# python / tools
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# generated outputs
+cache/
+evaluations/
+
+# subject (property of 42) and OS files
+*.pdf
+.DS_Store

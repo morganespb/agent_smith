@@ -63,13 +63,6 @@ REMOVED_BUILTINS = {
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
 
-# baseexception so except Exception in llm code can't catch it
-class FinalAnswer(BaseException):
-    def __init__(self, value):
-        super().__init__(value)
-        self.value = value
-
-
 class Channel:
     def __init__(self):
         self._in = os.fdopen(os.dup(0), "r", encoding="utf-8")
@@ -199,7 +192,8 @@ def clean_traceback(exc):
     return "Traceback (most recent call last):\n" + "".join(traceback.format_list(frames)) + message
 
 
-def build_namespace(channel, stream, config, functions, roots):
+def build_namespace(channel, stream, config, functions, roots, answers):
+    """answers: list where final_answer() stores its argument, read by run_code."""
     patterns = config["authorized_imports"]
     real_import, real_open = builtins.__import__, builtins.open
 
@@ -227,17 +221,16 @@ def build_namespace(channel, stream, config, functions, roots):
     safe_builtins["open"] = guarded_open
 
     def final_answer(answer):
+        """Records the answer: the task ends when this code block is finished."""
         if not isinstance(answer, str):
             raise TypeError(f"final_answer() expects a string, got {type(answer).__name__}")
-        raise FinalAnswer(answer)
+        answers.append(answer)
+        return "final answer recorded"
 
-    namespace = {
-        "__builtins__": safe_builtins,
-        "__name__": "__main__",
-        "final_answer": final_answer,
-    }
+    namespace = {"__builtins__": safe_builtins, "__name__": "__main__"}
     for spec in functions:
         namespace[spec["name"]] = make_remote_function(channel, stream, spec)
+    namespace["final_answer"] = final_answer  # last: an MCP tool can't replace it
     return namespace
 
 
@@ -267,14 +260,12 @@ def make_remote_function(channel, stream, spec):
     return remote
 
 
-def run_code(code, namespace, channel, stream):
+def run_code(code, namespace, channel, stream, answers):
+    answers.clear()
+    failed = False
     try:
         compiled = compile(code, "<agent_code>", "exec")
         exec(compiled, namespace)
-    except FinalAnswer as answer:
-        stream.flush()
-        channel.send(type="final_answer", value=answer.value)
-        return
     except SystemExit as exit_:
         stream.flush()
         code_ = exit_.code if isinstance(exit_.code, (int, str, type(None))) else str(exit_.code)
@@ -286,11 +277,12 @@ def run_code(code, namespace, channel, stream):
         return
     except BaseException as error:
         stream.write(clean_traceback(error))
-        stream.flush()
-        channel.send(type="done", failed=True)
-        return
+        failed = True
     stream.flush()
-    channel.send(type="done", failed=False)
+    if answers:  # the last final_answer() of the block wins
+        channel.send(type="final_answer", value=answers[-1])
+    else:
+        channel.send(type="done", failed=failed)
 
 
 def main():
@@ -305,7 +297,8 @@ def main():
 
     preimport(config["authorized_imports"])
     stream = OutputStream(channel)
-    namespace = build_namespace(channel, stream, config, init["functions"], roots)
+    answers = []
+    namespace = build_namespace(channel, stream, config, init["functions"], roots, answers)
     limit_memory(config["max_memory_mb"], channel)
     sys.stdout = sys.stderr = sys.__stdout__ = sys.__stderr__ = stream
     sys.addaudithook(make_audit_hook(roots, stdlib_roots))  # can't be removed once added
@@ -317,7 +310,7 @@ def main():
         except EOFError:
             return
         if message.get("type") == "exec":
-            run_code(message["code"], namespace, channel, stream)
+            run_code(message["code"], namespace, channel, stream, answers)
 
 
 if __name__ == "__main__":

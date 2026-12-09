@@ -1,6 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
+import os
 import shlex
 import sys
 import threading
@@ -84,7 +85,11 @@ class McpConnection:
     async def _main(self) -> None:
         self._stop = asyncio.Event()
         if self.command:
-            params = StdioServerParameters(command=self.command[0], args=self.command[1:])
+            # the server gets our environment (TESTBED_PATH, DOCKER_HOST...): it is our own
+            # trusted code, outside the sandbox. The sandbox worker gets none of it.
+            params = StdioServerParameters(
+                command=self.command[0], args=self.command[1:], env=dict(os.environ)
+            )
             transport = stdio_client(params)
         else:
             transport = streamablehttp_client(self.url)
@@ -119,6 +124,8 @@ class McpConnection:
         ]
 
     def call_tool(self, name: str, arguments: dict[str, Any], timeout: float | None = None) -> str:
+        if self._session is None:
+            raise McpError("MCP connection is not open")
         result = self._call(self._session.call_tool(name, arguments), timeout)
         text = _content_to_text(result.content)
         if getattr(result, "isError", False):

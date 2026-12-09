@@ -4,11 +4,11 @@ import time
 from pathlib import Path
 from dotenv import load_dotenv
 from pydantic import ValidationError
-from agent_mbpp.loop import run_agent
+from agent_mbpp.loop import run_agent, stop_on_sigterm
 from llm.client import LLMClient
 from models import SWEBENCH_LIMITS, SandboxConfig, SolutionOutput, SWEBenchTaskInput
 from sandbox import McpConnection, Sandbox
-from .container import copy_eval_script, remove_container, start_container
+from .container import Container
 
 ROOT = Path(__file__).resolve().parents[2]  # configs + mcp server
 MCP_SERVER = ROOT / "mcp_tools_swebench.py"
@@ -16,10 +16,11 @@ SANDBOX_CONFIG = ROOT / "sandbox_template.json"
 MODELS_CONFIG = ROOT / "models.json"
 MAX_FEEDBACK_CHARS = 4000  # test logs and file excerpts are long: ~1k tokens per observation
 
-SYSTEM_PROMPT = """You fix a bug in a Python repository by writing Python code.
+SYSTEM_INSTRUCTIONS = """You fix a bug in a Python repository by writing Python code.
 The repository is at /testbed inside a Docker container: it is NOT on your filesystem,
 so open() cannot read it. Never look up a solution online. Never copy or download
-a solution. Never do any network requests. Use ONLY the tool functions from the sandbox manual below.
+a solution. Never do any network requests. Use ONLY the tool functions from the
+sandbox manual below.
 Reply with a short thought, then ONE code block:
 ```python
 # your code
@@ -71,30 +72,35 @@ def build_task_prompt(task: SWEBenchTaskInput) -> str:
     return "\n".join(parts)
 
 
-def solve(task: SWEBenchTaskInput, args: argparse.Namespace) -> SolutionOutput:
+def solve(task: SWEBenchTaskInput, args: argparse.Namespace, start: float) -> SolutionOutput:
     llm = LLMClient.from_config(MODELS_CONFIG, args.provider_url, args.model_name)
     limits = SWEBENCH_LIMITS.model_copy(update={"max_iterations": args.max_iterations})
     config = SandboxConfig.from_json_file(SANDBOX_CONFIG)
-    container = start_container(task.docker_image)
+    container = Container(task.docker_image)
     try:
-        copy_eval_script(container, task.eval_script)
-        server = f'"{sys.executable}" "{MCP_SERVER}" {container}'
+        container.start()
+        container.copy_eval_script(task.eval_script)
+        container.install_linter()
+        server = f'"{sys.executable}" "{MCP_SERVER}" {container.name}'
         with McpConnection.stdio(server) as mcp, Sandbox(config, mcp) as sandbox:
             return run_agent(
                 llm,
                 sandbox,
-                SYSTEM_PROMPT,
+                SYSTEM_INSTRUCTIONS,
                 build_task_prompt(task),
                 limits,
                 task.instance_id,
                 "swebench",
                 MAX_FEEDBACK_CHARS,
+                start,
             )
     finally:
-        remove_container(container)  # always, even if the agent crashed
+        container.remove()  # always: crash, Ctrl-C or SIGTERM (kill -9: see Container)
 
 
 def main() -> int:
+    start = time.perf_counter()  # the image pull counts in the 900 s
+    stop_on_sigterm()
     load_dotenv()
     parser = argparse.ArgumentParser(description="SWE-bench code agent")
     parser.add_argument("--task-file", required=True)
@@ -111,10 +117,9 @@ def main() -> int:
     except ValidationError as e:
         print(f"Validation of task file failed: {e}", file=sys.stderr)
         return 1
-    start = time.perf_counter()
     try:
-        output = solve(task, args)
-    except (Exception, SystemExit) as e:  # a crash = failed task: always write the output
+        output = solve(task, args, start)
+    except (Exception, SystemExit, KeyboardInterrupt) as e:  # crash = failed task, still write
         output = SolutionOutput(
             task_id=task.instance_id,
             benchmark="swebench",
