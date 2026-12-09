@@ -84,7 +84,7 @@ def build_manual(config: SandboxConfig, functions: list[dict[str, Any]]) -> str:
         f"- Allowed imports ONLY: {', '.join(config.authorized_imports)}. "
         "Anything else (os, sys, subprocess, socket...) raises ImportError.",
         f"- Files can only be opened inside: {', '.join(config.allowed_directories)}.",
-        "- No network access, no subprocesses.",
+        "- No network access, no subprocesses, no eval/exec/compile.",
         f"- Each code block may run at most {config.max_execution_time_seconds} s and use "
         f"at most {config.max_memory_mb} MB of RAM. If it goes over, it is stopped, "
         "you get the partial output, and the variables are lost.",

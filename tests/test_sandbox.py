@@ -28,7 +28,6 @@ def test_allowed_import_and_state_persists(sandbox):
         "import os",
         "import subprocess",
         "from socket import socket",
-        "exec('import os', {})",
         "print.__self__.__import__('_posixsubprocess')",
         "print.__self__.__import__('subprocess').run(['ls'])",
         "print.__self__.__import__('socket').socket()",
@@ -97,6 +96,11 @@ def test_system_exit_and_keyboard_interrupt_propagate(sandbox):
         sandbox.execute("raise SystemExit(2)")
     with pytest.raises(KeyboardInterrupt):
         sandbox.execute("raise KeyboardInterrupt")
+
+
+@pytest.mark.parametrize("builtin", ["eval", "exec", "compile", "input", "breakpoint"])
+def test_dangerous_builtins_are_removed(sandbox, builtin):
+    assert "NameError" in sandbox.execute(f"{builtin}('1')").output
 
 
 def test_syntax_error_feedback(sandbox):

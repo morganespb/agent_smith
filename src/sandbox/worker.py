@@ -51,6 +51,9 @@ PATH_EVENTS = {
     "glob.glob",
 }
 REMOVED_BUILTINS = {
+    "eval",  # eval/exec/compile would run code that the sandbox never sees as one block
+    "exec",
+    "compile",
     "input",
     "breakpoint",
     "exit",
