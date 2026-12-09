@@ -17,3 +17,6 @@ evaluations/
 # subject (property of 42) and OS files
 *.pdf
 .DS_Store
+*.txt
+
+exams/
