@@ -6,6 +6,15 @@ EVAL_SCRIPT_PATH = "/eval.sh"  # must match EVAL_SCRIPT in mcp_tools_swebench.py
 START_TIMEOUT_SECONDS = 60
 
 
+def full_image_name(image: str) -> str:
+    """'swebench/x:latest' -> 'docker.io/swebench/x:latest'. Podman (42 machines) refuses
+    names without a registry when it has no terminal to ask which registry to use."""
+    first = image.split("/")[0]
+    if "/" in image and ("." in first or ":" in first or first == "localhost"):
+        return image  # already has a registry
+    return f"docker.io/{image}" if "/" in image else f"docker.io/library/{image}"
+
+
 def docker(*args: str, stdin: str = "") -> str:
     """Runs a docker command on the host: returns stdout, raises on failure."""
     process = subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True)
@@ -23,7 +32,7 @@ class Container:
     """
 
     def __init__(self, image: str) -> None:
-        self.image = image
+        self.image = full_image_name(image)
         self.name = f"agent-smith-{uuid.uuid4().hex[:12]}"
         self._run: subprocess.Popen | None = None
 

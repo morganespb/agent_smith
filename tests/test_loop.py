@@ -1,4 +1,5 @@
 from agent_mbpp.loop import NO_CODE_FEEDBACK, extract_code
+from agent_swebench.container import full_image_name
 
 
 def test_no_code_block():
@@ -26,3 +27,11 @@ def test_other_formats_are_converted_with_feedback():
     for fmt, reply in replies.items():
         code, feedback = extract_code(reply)
         assert code == expected and fmt in feedback and "converted" in feedback
+
+
+def test_image_names_get_a_registry_for_podman():
+    image = "swebench/sweb.eval.x86_64.pydata_1776_xarray-4629:latest"
+    assert full_image_name(image) == "docker.io/" + image
+    assert full_image_name("python:3.10-slim") == "docker.io/library/python:3.10-slim"
+    assert full_image_name("ghcr.io/x/y:1") == "ghcr.io/x/y:1"
+    assert full_image_name("localhost/x:1") == "localhost/x:1"
