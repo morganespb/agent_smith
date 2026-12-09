@@ -71,9 +71,10 @@ uv run ruff check src tests *.py     # lint
 uv run python src/show.py solution.json   # pretty-print a solution.json step by step
 ```
 
-The `Makefile` runs the official exam scripts (`exams/`) from a folder that holds `student/`,
-`moulinette/`, `exams/` and `.env`: `make exam-sandbox`, `make exam-mbpp`, `make exam-swebench`,
-`make exam-anticheat`.
+The `Makefile` runs the official exam scripts (`exams/`) from the repository root, with `.env`
+at the root: `make sandbox`, `make mbpp`, `make swe`, `make anticheat`, `make all` (`make` lists
+them). The model is the default of `models.json` unless `MODEL=` (and, for a provider that is not
+in `models.json`, `PROVIDER=`) is given.
 
 ### Interactive sandbox
 
