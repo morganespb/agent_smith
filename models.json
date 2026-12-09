@@ -1,0 +1,59 @@
+{
+  "default_provider": "gemini",
+  "default_model": "gemini-flash-lite-latest",
+  "fallback_order": [
+    "gemini",
+    "openrouter"
+  ],
+  "providers": {
+    "openrouter": {
+      "name": "OpenRouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEYS",
+      "models": [
+        {
+          "name": "nvidia/nemotron-3.5-lightning:free",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        },
+        {
+          "name": "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        },
+        {
+          "name": "inclusionai/ling-3.2-flash:free", 
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        },
+        {
+          "name": "baidu/ernie-5.5-flash-preview:free",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        },
+        {
+          "name": "nvidia/nemotron-3.5-super-vl:free",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        },
+        {
+          "name": "recursive/flint-v1.0:free",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        }
+      ]
+    },
+    "gemini": {
+      "name": "Google AI Studio",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEYS",
+      "models": [
+        {
+          "name": "gemini-flash-lite-latest",
+          "reasoning_effort": "low",
+          "max_tokens_per_call": 4096
+        }
+      ]
+    }
+  }
+}
