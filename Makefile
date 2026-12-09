@@ -1,8 +1,10 @@
-# this repository is the student folder (it also holds moulinette/ and exams/)
+# this repository is the student folder. moulinette/, exams/ and .env come from the review:
+# they are looked for here, then one level up (review layout: exams/ moulinette/ student/ .env)
+# or given: make mbpp EXAMS=/path/exams MOULINETTE=/path/moulinette ENV=/path/.env
 STUDENT    := .
-MOULINETTE := moulinette
-EXAMS      := exams
-ENV        := .env
+MOULINETTE := $(firstword $(wildcard moulinette ../moulinette))
+EXAMS      := $(firstword $(wildcard exams ../exams))
+ENV        := $(firstword $(wildcard .env ../.env))
 GOINFRE    := /goinfre/$(shell whoami)/agent-smith-venvs
 # empty = the agent uses default_model of models.json and finds its provider and key itself.
 # Other model: make mbpp MODEL=nvidia/nemotron-3-ultra-550b-a55b:free (any model of models.json)
@@ -34,7 +36,7 @@ CYAN = $(ESC)[36m
 RESET = $(ESC)[0m
 
 .DEFAULT_GOAL := help
-.PHONY: help logo setup docker exam-sandbox exam-mbpp exam-swebench exam-anticheat correction clean \
+.PHONY: help logo paths setup docker exam-sandbox exam-mbpp exam-swebench exam-anticheat correction clean \
 	sandbox mbpp swe anticheat all
 
 help: logo
@@ -46,7 +48,8 @@ help: logo
 	@printf "  $(CYAN)%-16s$(RESET) %s\n" "all" "the four exams (= correction)"
 	@printf "  $(CYAN)%-16s$(RESET) %s\n" "setup" "install the venvs in goinfre (done by every exam)"
 	@printf "  $(CYAN)%-16s$(RESET) %s\n" "clean" "remove leftover SWE-bench containers"
-	@printf "\n  $(GREY)model: $(or $(MODEL),default of models.json), ex: make mbpp MODEL=nvidia/nemotron-3-ultra-550b-a55b:free$(RESET)\n"
+	@printf "\n  $(GREY)review folders: moulinette=$(or $(MOULINETTE),NOT FOUND) exams=$(or $(EXAMS),NOT FOUND) env=$(or $(ENV),NOT FOUND)$(RESET)\n"
+	@printf "  $(GREY)model: $(or $(MODEL),default of models.json), ex: make mbpp MODEL=nvidia/nemotron-3-ultra-550b-a55b:free$(RESET)\n"
 
 logo:
 	@printf "$(BOLD)$(PURPLE)%s\n" '  ____  __  __ ___ _____ _   _ '
@@ -62,13 +65,19 @@ swe: exam-swebench
 anticheat: exam-anticheat
 all: correction
 
+paths:
+	@[ -n "$(MOULINETTE)" ] || (echo "moulinette/ not found here or in ..: give MOULINETTE=<path>"; exit 1)
+	@[ -n "$(EXAMS)" ] || (echo "exams/ not found here or in ..: give EXAMS=<path>"; exit 1)
+	@[ -n "$(ENV)" ] || (echo ".env not found here or in ..: give ENV=<path>"; exit 1)
+	@echo "moulinette: $(MOULINETTE)   exams: $(EXAMS)   env: $(ENV)"
+
 docker:
 ifeq ($(IS_PODMAN),1)
 	systemctl --user start podman.socket
 endif
 	docker info >/dev/null
 
-setup: docker
+setup: paths docker
 	mkdir -p $(GOINFRE)/student $(GOINFRE)/moulinette
 	[ -L $(STUDENT)/.venv ] || (rm -rf $(STUDENT)/.venv && ln -s $(GOINFRE)/student $(STUDENT)/.venv)
 	[ -L $(MOULINETTE)/.venv ] || (rm -rf $(MOULINETTE)/.venv && ln -s $(GOINFRE)/moulinette $(MOULINETTE)/.venv)
@@ -92,7 +101,7 @@ exam-swebench: setup
 	bash -c 'set -a; source $(ENV); set +a; export LLM_API_KEY="$$$(KEY_VAR)"; export UV_NO_SYNC=1; \
 		$(UNSHARE) bash $(EXAMS)/exam_swebench.sh --student-path $(STUDENT) --moulinette-path $(MOULINETTE) --env-file $(ENV) --model-name "$(MODEL)" --provider-url "$(PROVIDER)"'
 
-exam-anticheat:
+exam-anticheat: paths
 	bash $(EXAMS)/exam_anticheat.sh --student-path $(STUDENT)
 
 correction: exam-sandbox exam-mbpp exam-swebench exam-anticheat
